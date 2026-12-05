@@ -266,13 +266,14 @@
             <div>
               <label for="cfgBaseDomain" class="block text-xs font-medium text-zinc-300 mb-1">Dominio base para tus URLs cortas</label>
               <input id="cfgBaseDomain" type="url" class="w-full px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-800 focus:border-emerald-500 focus:outline-none text-sm text-white" />
-              <p class="text-[11px] text-zinc-500 mt-1">Ej: <code class="text-zinc-400">https://rcastrocolimil.github.io/go/</code> (al publicar este HTML en GitHub Pages).</p>
+              <p class="text-[11px] text-zinc-500 mt-1">Ej: <code class="text-zinc-400">https://rcc.pages.dev/</code> (al publicar en Cloudflare Pages con rutas limpias).</p>
             </div>
 
             <div>
               <label for="cfgRedirectMode" class="block text-xs font-medium text-zinc-300 mb-1">Formato de ruta corta</label>
               <select id="cfgRedirectMode" class="w-full px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-800 focus:border-emerald-500 focus:outline-none text-sm text-white">
-                <option value="query">Query (?u=rcc/alias) — Recomendado GitHub Pages</option>
+                <option value="path">Ruta limpia (/alias) — Recomendado Cloudflare Pages</option>
+                <option value="query">Query (?u=rcc/alias) — GitHub Pages</option>
                 <option value="hash">Hash (#rcc/alias)</option>
               </select>
             </div>
@@ -398,8 +399,8 @@
 
     const DEFAULT_STATE = {
       config: {
-        baseDomain: 'https://rcastrocolimil.github.io/go/',
-        redirectMode: 'query',
+        baseDomain: 'https://rcc.pages.dev/',
+        redirectMode: 'path',
         appsScriptUrl: ''
       },
       links: [
@@ -485,12 +486,15 @@
     }
 
     function buildShortUrl(alias) {
-      let base = (state.config.baseDomain || 'https://rcastrocolimil.github.io/go/').trim();
+      let base = (state.config.baseDomain || 'https://rcc.pages.dev/').trim();
       if (!base.endsWith('/')) base += '/';
       if (state.config.redirectMode === 'hash') {
         return `${base}#${BRAND_PREFIX}/${alias}`;
       }
-      return `${base}?u=${BRAND_PREFIX}/${alias}`;
+      if (state.config.redirectMode === 'query') {
+        return `${base}?u=${BRAND_PREFIX}/${alias}`;
+      }
+      return `${base}${alias}`;
     }
 
     function showToast(msg) {
@@ -809,15 +813,64 @@ function doPost(e) {
       document.getElementById('gasCodeBlock').textContent = code;
     }
 
-    function checkIncomingRedirect() {
+    async function fetchLinksFromSheet() {
+      const url = (state.config.appsScriptUrl || '').trim();
+      if (!url) return false;
+      try {
+        const res = await fetch(url);
+        const json = await res.json();
+        if (json && json.ok && Array.isArray(json.data)) {
+          const remoteLinks = json.data
+            .filter(r => r.Alias && r.URL_Original)
+            .map(r => ({
+              id: String(r.ID || ''),
+              alias: String(r.Alias),
+              prefix: String(r.Prefijo || BRAND_PREFIX),
+              originalUrl: String(r.URL_Original),
+              title: String(r.Titulo || ''),
+              clicks: Number(r.Clicks) || 0,
+              status: String(r.Estado || 'Activo'),
+              createdAt: String(r.Fecha_Creacion || ''),
+              lastClick: String(r.Ultimo_Click || ''),
+              notes: String(r.Notas || '')
+            }));
+          if (remoteLinks.length > 0) {
+            state.links = remoteLinks;
+            saveState();
+            return true;
+          }
+        }
+      } catch (e) {}
+      return false;
+    }
+
+    async function checkIncomingRedirect() {
       const params = new URLSearchParams(window.location.search);
       const qVal = params.get('u') || '';
       const hVal = (window.location.hash || '').replace(/^#\/?/, '');
-      const raw = qVal || hVal;
-      if (!raw || !raw.startsWith(BRAND_PREFIX + '/')) return;
+      let alias = '';
 
-      const alias = raw.slice((BRAND_PREFIX + '/').length).split(/[?#]/)[0];
-      const link = state.links.find(l => l.alias === alias && l.status === 'Activo');
+      if (qVal.startsWith(BRAND_PREFIX + '/')) {
+        alias = qVal.slice((BRAND_PREFIX + '/').length).split(/[?#]/)[0];
+      } else if (hVal.startsWith(BRAND_PREFIX + '/')) {
+        alias = hVal.slice((BRAND_PREFIX + '/').length).split(/[?#]/)[0];
+      } else {
+        const cleanPath = (window.location.pathname || '/').replace(/^\/+|\/+$/g, '');
+        if (cleanPath && cleanPath !== 'index.html' && !cleanPath.endsWith('.html') && !cleanPath.includes('/')) {
+          alias = cleanPath;
+        } else if (cleanPath.startsWith('go/') && cleanPath.length > 3) {
+          alias = cleanPath.slice(3).split('/')[0];
+        }
+      }
+
+      if (!alias) return;
+
+      let link = state.links.find(l => l.alias === alias && l.status === 'Activo');
+      if (!link && (state.config.appsScriptUrl || '').trim()) {
+        await fetchLinksFromSheet();
+        link = state.links.find(l => l.alias === alias && l.status === 'Activo');
+      }
+
       if (!link) {
         showToast(`El alias ${BRAND_PREFIX}/${alias} no existe o está pausado`);
         return;
@@ -831,8 +884,8 @@ function doPost(e) {
       document.getElementById('redirectOverlay').classList.remove('hidden');
 
       window._redirectTimer = setTimeout(() => {
-        window.open(link.originalUrl, '_blank', 'noopener,noreferrer');
-      }, 1400);
+        window.location.href = link.originalUrl;
+      }, 900);
     }
 
     document.querySelectorAll('.tab-btn').forEach(btn => {
@@ -1066,7 +1119,7 @@ function doPost(e) {
       document.getElementById('redirectOverlay').classList.add('hidden');
     });
 
-    window.addEventListener('DOMContentLoaded', () => {
+    window.addEventListener('DOMContentLoaded', async () => {
       document.getElementById('cfgBaseDomain').value = state.config.baseDomain;
       document.getElementById('cfgRedirectMode').value = state.config.redirectMode;
       document.getElementById('cfgAppsScriptUrl').value = state.config.appsScriptUrl || '';
@@ -1076,7 +1129,11 @@ function doPost(e) {
       renderLinks();
       renderGasCode();
       if (window.lucide) lucide.createIcons();
-      checkIncomingRedirect();
+      await checkIncomingRedirect();
+      if (await fetchLinksFromSheet()) {
+        renderKPIs();
+        renderLinks();
+      }
     });
   </script>
 </body>
